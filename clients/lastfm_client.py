@@ -1,7 +1,8 @@
 """Cliente Last.fm — top artistas escuchados (user.getTopArtists, period=overall)."""
+import os
 import requests
 
-API_URL = "https://ws.audioscrobbler.com/2.0/"
+API_URL = os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/")
 PAGE_SIZE = 200
 
 
