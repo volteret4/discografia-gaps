@@ -97,7 +97,7 @@ por delante su `release_groups`/`availability`.
   base de `clients/youtube_client.py`/`bandcamp_client.py`.
 - `../bot_conciertos/handlers/artist_handlers.py` — patrón de cliente Discogs
   a copiar si se añade la fase 2.
-- `../tumtumpa` — repo de orquestación real de "REPEAT-ONE" (remote GitHub
-  `volteret4/repeat-one`), corre todos estos servicios hermanos vía git
+- `../tumtumpa` — repo de orquestación (GitHub `volteret4/tumtumpa`, antes
+  `repeat-one`), corre todos estos servicios hermanos vía git
   submodules + docker-compose. Este proyecto se engancharía como
   `services/discografia-gaps` (todavía no wireado — ver README.md).

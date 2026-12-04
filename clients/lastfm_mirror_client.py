@@ -1,5 +1,5 @@
 """Lee artistas escuchados desde el espejo compartido de scrobbles de
-tumtumpa (servicio lastfm-scrobbles: Last.fm + ListenBrainz ya
+tumtumpa (servicio scrobbles: ListenBrainz ya
 deduplicados en una sola tabla `scrobbles`, volumen Docker lastfm_data)
 en vez de llamar a la API de Last.fm directamente. Evita repetir las
 mismas consultas que ya hacen otros servicios del mismo tumtumpa, y de
