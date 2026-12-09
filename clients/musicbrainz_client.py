@@ -4,7 +4,10 @@ import time
 
 import requests
 
+from .normalize import normalize
+
 SEARCH_URL = "https://musicbrainz.org/ws/2/artist/"
+ARTIST_URL = "https://musicbrainz.org/ws/2/artist/{}"
 RELEASE_GROUP_URL = "https://musicbrainz.org/ws/2/release-group"
 PAGE_SIZE = 100
 
@@ -40,13 +43,63 @@ def _get(url, params, headers, timeout, retries=4):
         time.sleep(5 * (attempt + 1))
 
 
+class ArtistNotFound(Exception):
+    """El MBID no existe en MusicBrainz (404 «Not Found»): el artista se
+    borró o el MBID venía mal (de Muspy o de una búsqueda antigua)."""
+
+
+def _is_not_found(exc):
+    resp = getattr(exc, "response", None)
+    if resp is None or resp.status_code != 404:
+        return False
+    # Solo el 404 «de verdad»: MB a veces contesta «busy» con códigos raros.
+    try:
+        return resp.json().get("error") == "Not Found"
+    except ValueError:
+        return False
+
+
+def current_mbid(artist_mbid, contact_email="admin@localhost"):
+    """MBID vigente de un artista. Si se fusionó con otro, el lookup redirige
+    y devuelve el id del destino (el browse de release-groups no redirige: da
+    404). None si ya no existe."""
+    try:
+        resp = _get(ARTIST_URL.format(artist_mbid), {"fmt": "json"}, _headers(contact_email), 10)
+    except requests.exceptions.HTTPError as exc:
+        if _is_not_found(exc):
+            return None
+        raise
+    return resp.json().get("id")
+
+
+def _lucene_phrase(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def search_mbid(artist_name, contact_email="admin@localhost"):
-    params = {"query": f"artist:{artist_name}", "fmt": "json", "limit": 1}
-    resp = _get(SEARCH_URL, params, _headers(contact_email), 10)
-    artists = resp.json().get("artists", [])
-    if not artists:
+    """MBID del artista cuyo nombre (o un alias) coincide EXACTAMENTE con
+    artist_name tras normalize(). Si no hay ninguno, o hay varios (p. ej.
+    cuatro grupos «Floaters»), devuelve None: mejor sin discografía que con la
+    de otro artista. Antes se cogía el primer resultado de una búsqueda sin
+    comillas, y «Ichiko Aoba» acababa siendo el grupo «AOBA»."""
+    norm = normalize(artist_name)
+    if not norm:
         return None
-    return artists[0].get("id")
+    phrase = _lucene_phrase(artist_name)
+    params = {"query": f"artist:{phrase} OR alias:{phrase}", "fmt": "json", "limit": 25}
+    resp = _get(SEARCH_URL, params, _headers(contact_email), 10)
+    by_name, by_alias = set(), set()
+    for a in resp.json().get("artists", []):
+        if normalize(a.get("name")) == norm:
+            by_name.add(a.get("id"))
+        elif any(normalize(al.get("name")) == norm for al in a.get("aliases", [])):
+            by_alias.add(a.get("id"))
+    # Primero el nombre principal: «Radiohead» también es alias de «On a
+    # Friday» (su grupo anterior), y eso no la hace ambigua.
+    for matches in (by_name, by_alias):
+        if matches:
+            return matches.pop() if len(matches) == 1 else None
+    return None
 
 
 def discography(artist_mbid, contact_email="admin@localhost", types=("album", "ep", "single")):
@@ -68,7 +121,12 @@ def discography(artist_mbid, contact_email="admin@localhost", types=("album", "e
             "limit": PAGE_SIZE,
             "offset": offset,
         }
-        resp = _get(RELEASE_GROUP_URL, params, headers, 15)
+        try:
+            resp = _get(RELEASE_GROUP_URL, params, headers, 15)
+        except requests.exceptions.HTTPError as exc:
+            if _is_not_found(exc):
+                raise ArtistNotFound(artist_mbid) from exc
+            raise
         data = resp.json()
 
         for rg in data.get("release-groups", []):

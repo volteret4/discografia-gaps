@@ -23,7 +23,7 @@ qBittorrent con confirmación explícita), YouTube o Bandcamp.
 ## Database Schema (`discografia_gaps.db`, SQLite)
 
 ```sql
-artists(id, name, norm_name UNIQUE, mbid, discography_synced_at)
+artists(id, name, norm_name UNIQUE, mbid, discography_synced_at, mbid_gone)
 artist_sources(id, artist_id FK, source IN (muspy|airsonic|lastfm))         -- de donde viene el interes
 release_groups(id, artist_id FK, mbid UNIQUE, title, norm_title,
                 primary_type, first_release_date, have, have_sources)        -- "disco" = release-group MB
@@ -52,6 +52,15 @@ por delante su `release_groups`/`availability`.
   el clic en "Descargar" de un torrent concreto ya mostrado (con confirm()
   en el frontend). Nunca se añade nada a qBittorrent automáticamente desde
   `scan.py` ni desde `/api/availability`.
+- **MBID caducados**: si MusicBrainz da 404 «Not Found» al pedir la
+  discografía (artista borrado, o MBID que venía mal de Muspy o de una
+  búsqueda antigua), `scan.py::_replace_gone_mbid()` sigue la fusión si la
+  hay (`musicbrainz_client.current_mbid()`) o busca por nombre exacto, y
+  apunta el MBID muerto en `artists.mbid_gone` para que la sync de Muspy no lo
+  vuelva a meter. Lo avisa con una línea `AVISO:` (no `ERROR`, para que
+  ofelia-avisos no lo trate como fallo del job). `search_mbid()` solo acepta
+  un único artista cuyo nombre (o, si no, un alias) coincida tras
+  `normalize()`; si hay varios («Floaters»), deja el artista sin MBID.
 - **Discografía = MusicBrainz release-groups, tipo Album/EP/Single**:
   `clients/musicbrainz_client.py::discography()` excluye release-groups cuyo
   ÚNICO secondary-type sea Live/Compilation/Remix/DJ-mix/Soundtrack/etc.

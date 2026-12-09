@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS artists (
     name                  TEXT NOT NULL,
     norm_name             TEXT NOT NULL UNIQUE,
     mbid                  TEXT,
-    discography_synced_at TEXT
+    discography_synced_at TEXT,
+    mbid_gone             TEXT  -- MBID que MusicBrainz ya no tiene (404); no se vuelve a coger de Muspy
 );
 
 CREATE TABLE IF NOT EXISTS artist_sources (
@@ -76,6 +77,9 @@ MB_RATE_LIMIT_SECONDS = 1.0
 
 def init_db(conn):
     conn.executescript(SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(artists)")}
+    if "mbid_gone" not in cols:
+        conn.execute("ALTER TABLE artists ADD COLUMN mbid_gone TEXT")
     conn.commit()
 
 
@@ -85,7 +89,7 @@ def upsert_artist(conn, name, mbid=None):
         return None
     conn.execute(
         """INSERT INTO artists(name, norm_name, mbid) VALUES(?, ?, ?)
-           ON CONFLICT(norm_name) DO UPDATE SET mbid=COALESCE(mbid, excluded.mbid)""",
+           ON CONFLICT(norm_name) DO UPDATE SET mbid=COALESCE(mbid, NULLIF(excluded.mbid, mbid_gone))""",
         (name, norm, mbid),
     )
     return conn.execute("SELECT id FROM artists WHERE norm_name=?", (norm,)).fetchone()[0]
@@ -202,7 +206,13 @@ def sync_discography(conn, force=False, stale_hours=None):
     print(f"  [discografia] {len(rows)} artistas a sincronizar")
     for artist_id, name, mbid in rows:
         try:
-            releases = musicbrainz_client.discography(mbid, MB_EMAIL)
+            try:
+                releases = musicbrainz_client.discography(mbid, MB_EMAIL)
+            except musicbrainz_client.ArtistNotFound:
+                mbid = _replace_gone_mbid(conn, artist_id, name, mbid)
+                if not mbid:
+                    continue
+                releases = musicbrainz_client.discography(mbid, MB_EMAIL)
         except Exception as exc:
             print(f"    ERROR discografia de '{name}': {exc}", file=sys.stderr)
             continue
@@ -221,6 +231,32 @@ def sync_discography(conn, force=False, stale_hours=None):
         )
         conn.commit()
         time.sleep(MB_RATE_LIMIT_SECONDS)
+
+
+def _replace_gone_mbid(conn, artist_id, name, old_mbid):
+    """El MBID del artista ya no existe en MusicBrainz (404). No es un fallo
+    del job, sino un dato caducado: se busca el vigente (fusión o nombre
+    exacto) y, si no hay uno claro, se deja sin MBID. Devuelve el nuevo MBID
+    o None. Se apunta el viejo en mbid_gone para que la siguiente sync de
+    Muspy no lo vuelva a meter."""
+    time.sleep(MB_RATE_LIMIT_SECONDS)
+    new = musicbrainz_client.current_mbid(old_mbid, MB_EMAIL)
+    how = "fusionado en"
+    if not new:
+        time.sleep(MB_RATE_LIMIT_SECONDS)
+        new = musicbrainz_client.search_mbid(name, MB_EMAIL)
+        how = "por nombre:"
+    if new == old_mbid:
+        new = None
+    conn.execute("UPDATE artists SET mbid=?, mbid_gone=? WHERE id=?", (new, old_mbid, artist_id))
+    conn.commit()
+    if new:
+        print(f"    AVISO: '{name}' tenía un MBID que ya no existe en MusicBrainz ({old_mbid}); {how} {new}")
+        time.sleep(MB_RATE_LIMIT_SECONDS)
+    else:
+        print(f"    AVISO: '{name}' tenía un MBID que ya no existe en MusicBrainz ({old_mbid}) y no hay un "
+              f"único artista con ese nombre; queda sin discografía hasta que se corrija (p. ej. en Muspy)")
+    return new
 
 
 def _mark_have(conn, artist_id, norm_title, source):
