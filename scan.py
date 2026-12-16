@@ -203,6 +203,20 @@ def sync_discography(conn, force=False, stale_hours=None):
             conn.commit()
             rows.append((artist_id, name, mbid))
 
+    # Various Artists y demás comodines de MusicBrainz no tienen discografía
+    # propia que completar: se saltan y se borra lo que se bajó antes.
+    special = musicbrainz_client.SPECIAL_PURPOSE_MBIDS
+    rows = [r for r in rows if r[2] not in special]
+    marks = ",".join("?" * len(special))
+    purged = conn.execute(
+        f"""DELETE FROM release_groups WHERE artist_id IN
+            (SELECT id FROM artists WHERE mbid IN ({marks}))""",
+        tuple(special),
+    ).rowcount
+    conn.commit()
+    if purged:
+        print(f"  [discografia] {purged} discos de artistas comodín (Various Artists…) borrados")
+
     print(f"  [discografia] {len(rows)} artistas a sincronizar")
     for artist_id, name, mbid in rows:
         try:
