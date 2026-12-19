@@ -13,6 +13,20 @@ ARTIST_URL = MB_WS + "/artist/{}"
 RELEASE_GROUP_URL = MB_WS + "/release-group"
 PAGE_SIZE = 100
 
+# «Special purpose artists» de MusicBrainz: no son artistas, sino comodines
+# para recopilatorios y créditos desconocidos. Various Artists tiene decenas
+# de miles de release-groups: su discografía no es un «disco que me falta»,
+# tarda horas en bajarse y acababa en un 503 a mitad de paginación.
+SPECIAL_PURPOSE_MBIDS = {
+    "89ad4ac3-39f7-470e-963a-56509c546377",  # Various Artists
+    "125ec42a-7229-4250-afc5-e057484327fe",  # [unknown]
+    "f731ccc4-e22a-43af-a747-64213329e088",  # [anonymous]
+    "33cf029c-63b0-41a0-9855-be2a3665fb3b",  # [data]
+    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",  # [no artist]
+    "9be7f096-97ec-4615-8957-8d40b5dcbc41",  # [traditional]
+    "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",  # [dialogue]
+}
+
 # Secondary-types que NO cuentan como "disco que me falta" en un uso
 # habitual de completismo -- directos/recopilatorios/remixes/BSOs no son el
 # mismo tipo de lanzamiento que un album o EP de estudio "nuevo".
@@ -98,6 +112,8 @@ def search_mbid(artist_name, contact_email="admin@localhost"):
             by_alias.add(a.get("id"))
     # Primero el nombre principal: «Radiohead» también es alias de «On a
     # Friday» (su grupo anterior), y eso no la hace ambigua.
+    by_name -= SPECIAL_PURPOSE_MBIDS
+    by_alias -= SPECIAL_PURPOSE_MBIDS
     for matches in (by_name, by_alias):
         if matches:
             return matches.pop() if len(matches) == 1 else None
