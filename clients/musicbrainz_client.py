@@ -80,7 +80,7 @@ def current_mbid(artist_mbid, contact_email="admin@localhost"):
     y devuelve el id del destino (el browse de release-groups no redirige: da
     404). None si ya no existe."""
     try:
-        resp = _get(ARTIST_URL.format(artist_mbid), {"fmt": "json"}, _headers(contact_email), 10)
+        resp = _get(ARTIST_URL.format(artist_mbid), {"fmt": "json"}, _headers(contact_email), 600)
     except requests.exceptions.HTTPError as exc:
         if _is_not_found(exc):
             return None
@@ -103,7 +103,7 @@ def search_mbid(artist_name, contact_email="admin@localhost"):
         return None
     phrase = _lucene_phrase(artist_name)
     params = {"query": f"artist:{phrase} OR alias:{phrase}", "fmt": "json", "limit": 25}
-    resp = _get(SEARCH_URL, params, _headers(contact_email), 10)
+    resp = _get(SEARCH_URL, params, _headers(contact_email), 600)
     by_name, by_alias = set(), set()
     for a in resp.json().get("artists", []):
         if normalize(a.get("name")) == norm:
@@ -140,7 +140,7 @@ def discography(artist_mbid, contact_email="admin@localhost", types=("album", "e
             "offset": offset,
         }
         try:
-            resp = _get(RELEASE_GROUP_URL, params, headers, 15)
+            resp = _get(RELEASE_GROUP_URL, params, headers, 600)
         except requests.exceptions.HTTPError as exc:
             if _is_not_found(exc):
                 raise ArtistNotFound(artist_mbid) from exc
