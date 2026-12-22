@@ -61,6 +61,15 @@ por delante su `release_groups`/`availability`.
   ofelia-avisos no lo trate como fallo del job). `search_mbid()` solo acepta
   un único artista cuyo nombre (o, si no, un alias) coincida tras
   `normalize()`; si hay varios («Floaters»), deja el artista sin MBID.
+- **MusicBrainz caído o saturado** (sin conexión, timeout, 429, 5xx): no es un
+  fallo del job. `sync_discography()` lo apunta como `AVISO:` (sin la palabra
+  «error», que dispara a ofelia-avisos), reintenta esos artistas una vez al
+  final y, tras `MB_MAX_CONSECUTIVE_FAILURES` seguidos, para; quedan
+  pendientes para la siguiente pasada. Solo sale `ERROR` si dura
+  (`_report_long_outage()`: 13 días sin sincronizar ninguno, o artistas con
+  más de 75 días de atraso). Cualquier otra excepción sigue siendo `ERROR`.
+- **Tope por pasada**: `DISCOGRAPHY_MAX_PER_RUN` (1000), los más atrasados
+  primero; no se aplica con `--force-discography` ni `--stale-hours`.
 - **Discografía = MusicBrainz release-groups, tipo Album/EP/Single**:
   `clients/musicbrainz_client.py::discography()` excluye release-groups cuyo
   ÚNICO secondary-type sea Live/Compilation/Remix/DJ-mix/Soundtrack/etc.

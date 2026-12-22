@@ -73,6 +73,16 @@ CREATE INDEX IF NOT EXISTS idx_avail_rg ON availability(release_group_id);
 # "Sincronizar" una vez que ya esta poblado.
 DISCOGRAPHY_REFRESH_DAYS = 30
 MB_RATE_LIMIT_SECONDS = 1.0
+# Tope por pasada (los más atrasados primero): sin él, los ~3000 artistas que
+# se bajaron el mismo día caducan también a la vez y una sola pasada acapara
+# durante horas o días la cola de mb_proxy.
+DISCOGRAPHY_MAX_PER_RUN = 1000
+# Fallos pasajeros seguidos tras los que se da MusicBrainz por caído y se para.
+MB_MAX_CONSECUTIVE_FAILURES = 5
+# Los fallos pasajeros solo son un ERROR si duran: ninguna discografía
+# sincronizada en dos pasadas semanales, o artistas con la suya muy atrasada.
+MB_OUTAGE_ERROR_DAYS = 13
+DISCOGRAPHY_STALE_ERROR_DAYS = 75
 
 
 def init_db(conn):
@@ -185,18 +195,29 @@ def sync_discography(conn, force=False, stale_hours=None):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=DISCOGRAPHY_REFRESH_DAYS)).isoformat()
         rows = conn.execute(
             """SELECT id, name, mbid FROM artists WHERE mbid IS NOT NULL
-               AND (discography_synced_at IS NULL OR discography_synced_at < ?)""",
+               AND (discography_synced_at IS NULL OR discography_synced_at < ?)
+               ORDER BY discography_synced_at""",
             (cutoff,),
         ).fetchall()
+
+    down = 0  # fallos pasajeros seguidos
 
     # Artistas sin MBID (tipicamente venidos solo de Airsonic/Last.fm) --
     # intenta resolverlo antes de descartarlos de la discografia.
     for artist_id, name in conn.execute("SELECT id, name FROM artists WHERE mbid IS NULL").fetchall():
         try:
             mbid = musicbrainz_client.search_mbid(name, MB_EMAIL)
+            down = 0
         except Exception as exc:
-            print(f"    ERROR resolviendo MBID de '{name}': {exc}", file=sys.stderr)
             mbid = None
+            reason = musicbrainz_client.transient_reason(exc)
+            if reason:
+                print(f"    AVISO: MBID de '{name}' sin resolver ({reason}); se reintenta en la próxima pasada")
+                down += 1
+                if down >= MB_MAX_CONSECUTIVE_FAILURES:
+                    break
+            else:
+                print(f"    ERROR resolviendo MBID de '{name}': {exc}", file=sys.stderr)
         time.sleep(MB_RATE_LIMIT_SECONDS)
         if mbid:
             conn.execute("UPDATE artists SET mbid=? WHERE id=?", (mbid, artist_id))
@@ -217,34 +238,83 @@ def sync_discography(conn, force=False, stale_hours=None):
     if purged:
         print(f"  [discografia] {purged} discos de artistas comodín (Various Artists…) borrados")
 
+    if not force and stale_hours is None and len(rows) > DISCOGRAPHY_MAX_PER_RUN:
+        print(f"  [discografia] {len(rows)} artistas pendientes; en esta pasada, los {DISCOGRAPHY_MAX_PER_RUN} más atrasados")
+        rows = rows[:DISCOGRAPHY_MAX_PER_RUN]
+
     print(f"  [discografia] {len(rows)} artistas a sincronizar")
-    for artist_id, name, mbid in rows:
-        try:
+    # Lo que falla por algo pasajero se reintenta una vez al final.
+    pending = rows
+    for _ in range(2):
+        failed = []
+        for i, (artist_id, name, mbid) in enumerate(pending):
+            if down >= MB_MAX_CONSECUTIVE_FAILURES:
+                failed.extend(pending[i:])
+                break
             try:
-                releases = musicbrainz_client.discography(mbid, MB_EMAIL)
-            except musicbrainz_client.ArtistNotFound:
-                mbid = _replace_gone_mbid(conn, artist_id, name, mbid)
-                if not mbid:
-                    continue
-                releases = musicbrainz_client.discography(mbid, MB_EMAIL)
-        except Exception as exc:
-            print(f"    ERROR discografia de '{name}': {exc}", file=sys.stderr)
-            continue
-        for r in releases:
-            conn.execute(
-                """INSERT INTO release_groups(artist_id, mbid, title, norm_title, primary_type, first_release_date)
-                   VALUES(?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(mbid) DO UPDATE SET
-                       title=excluded.title, norm_title=excluded.norm_title,
-                       primary_type=excluded.primary_type, first_release_date=excluded.first_release_date""",
-                (artist_id, r["mbid"], r["title"], normalize(r["title"]), r["primary_type"], r["first_release_date"]),
-            )
+                _sync_artist(conn, artist_id, name, mbid)
+                down = 0
+            except Exception as exc:
+                reason = musicbrainz_client.transient_reason(exc)
+                if reason:
+                    print(f"    AVISO: discografía de '{name}' sin bajar ({reason})")
+                    failed.append((artist_id, name, mbid))
+                    down += 1
+                else:
+                    print(f"    ERROR discografia de '{name}': {exc}", file=sys.stderr)
+        pending = failed
+        if not pending or down >= MB_MAX_CONSECUTIVE_FAILURES:
+            break
+
+    if down >= MB_MAX_CONSECUTIVE_FAILURES:
+        print(f"  [discografia] AVISO: MusicBrainz no responde ({down} intentos seguidos); se para aquí")
+    if pending:
+        print(f"  [discografia] AVISO: {len(pending)} artistas quedan pendientes para la próxima pasada")
+        _report_long_outage(conn)
+
+
+def _report_long_outage(conn):
+    """ERROR (que sí avisa) si los fallos pasajeros han dejado de serlo."""
+    now = datetime.now(timezone.utc)
+    last = conn.execute("SELECT MAX(discography_synced_at) FROM artists").fetchone()[0]
+    if last and last < (now - timedelta(days=MB_OUTAGE_ERROR_DAYS)).isoformat():
+        print(f"  [discografia] ERROR: ninguna discografía sincronizada desde {last[:10]}; "
+              f"revisa MusicBrainz y mb_proxy", file=sys.stderr)
+        return
+    special = tuple(musicbrainz_client.SPECIAL_PURPOSE_MBIDS)
+    stale = conn.execute(
+        f"""SELECT COUNT(*) FROM artists WHERE discography_synced_at < ?
+            AND mbid IS NOT NULL AND mbid NOT IN ({",".join("?" * len(special))})""",
+        ((now - timedelta(days=DISCOGRAPHY_STALE_ERROR_DAYS)).isoformat(), *special),
+    ).fetchone()[0]
+    if stale:
+        print(f"  [discografia] ERROR: {stale} artistas llevan más de {DISCOGRAPHY_STALE_ERROR_DAYS} días "
+              f"sin poder sincronizarse", file=sys.stderr)
+
+
+def _sync_artist(conn, artist_id, name, mbid):
+    try:
+        releases = musicbrainz_client.discography(mbid, MB_EMAIL)
+    except musicbrainz_client.ArtistNotFound:
+        mbid = _replace_gone_mbid(conn, artist_id, name, mbid)
+        if not mbid:
+            return
+        releases = musicbrainz_client.discography(mbid, MB_EMAIL)
+    for r in releases:
         conn.execute(
-            "UPDATE artists SET discography_synced_at=? WHERE id=?",
-            (datetime.now(timezone.utc).isoformat(), artist_id),
+            """INSERT INTO release_groups(artist_id, mbid, title, norm_title, primary_type, first_release_date)
+               VALUES(?, ?, ?, ?, ?, ?)
+               ON CONFLICT(mbid) DO UPDATE SET
+                   title=excluded.title, norm_title=excluded.norm_title,
+                   primary_type=excluded.primary_type, first_release_date=excluded.first_release_date""",
+            (artist_id, r["mbid"], r["title"], normalize(r["title"]), r["primary_type"], r["first_release_date"]),
         )
-        conn.commit()
-        time.sleep(MB_RATE_LIMIT_SECONDS)
+    conn.execute(
+        "UPDATE artists SET discography_synced_at=? WHERE id=?",
+        (datetime.now(timezone.utc).isoformat(), artist_id),
+    )
+    conn.commit()
+    time.sleep(MB_RATE_LIMIT_SECONDS)
 
 
 def _replace_gone_mbid(conn, artist_id, name, old_mbid):

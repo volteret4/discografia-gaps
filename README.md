@@ -79,7 +79,8 @@ También puede lanzarse desde la propia web (botón "↻ Sincronizar").
 - **Discografía** = release-groups de tipo Álbum/EP de MusicBrainz,
   excluyendo directos/recopilatorios/remixes/BSOs (ver
   `_EXCLUDED_SECONDARY_TYPES` en `clients/musicbrainz_client.py`). Se
-  re-sincroniza cada 30 días por artista salvo `--force-discography`.
+  re-sincroniza cada 30 días por artista (como mucho 1000 por pasada, los más
+  atrasados primero) salvo `--force-discography`.
 - **"Have"** se marca cruzando el título normalizado del release-group contra
   los álbumes de Airsonic (`getArtist.view`) y los álbumes vistos en
   qBittorrent (tag `album` de un FLAC por carpeta de torrent) — coincidencia
