@@ -29,6 +29,7 @@ release_groups(id, artist_id FK, mbid UNIQUE, title, norm_title,
                 primary_type, first_release_date, have, have_sources)        -- "disco" = release-group MB
 availability(id, release_group_id FK, source IN (orpheus|youtube|bandcamp),
              url, meta, checked_at)                                          -- BAJO DEMANDA, 1 fila por fuente, no caduca
+have_sync(source PK, last_ok)                                                -- última lectura buena de cada fuente de "have"
 ```
 
 `scan.py` reemplaza por completo `artist_sources` por fuente en cada sync
@@ -71,6 +72,13 @@ por delante su `release_groups`/`availability`.
   forma fiable es trabajo real; MusicBrainz release-groups ya es fuente
   sólida por sí sola. El patrón a copiar cuando se añada está en
   `../bot_conciertos/handlers/artist_handlers.py::_get_discogs_artist_data()`.
+- **`have` por fuente**: `sync_have_status()` lee cada fuente entera y solo
+  entonces sustituye sus marcas (`_replace_have()`); si falla, se conservan las
+  anteriores. qBittorrent se pausa a propósito mientras Mixxx está abierto
+  (`pollo_media/pepecono/mixxx-pausar.sh`), así que si no responde sale
+  `AVISO:` y solo pasa a `ERROR` (que dispara ofelia-avisos) cuando lleva
+  `QB_OUTAGE_ERROR_DAYS` (3) días sin leerse. Un login rechazado o cualquier
+  otra excepción sigue siendo `ERROR`.
 - **`have` se marca por título exacto normalizado** (`normalize()`, mismo
   criterio que artist-sync para artistas: minúsculas, sin acentos/puntuación,
   sin "The " inicial) — un álbum "Deluxe Edition" en tu biblioteca que
