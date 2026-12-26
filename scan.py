@@ -16,6 +16,8 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
+import requests
+
 from clients import airsonic_client, flac_scan, lastfm_client, lastfm_mirror_client, muspy_client, musicbrainz_client, qbittorrent_client
 from clients.normalize import normalize
 from config import (
@@ -66,6 +68,11 @@ CREATE TABLE IF NOT EXISTS availability (
     checked_at        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_avail_rg ON availability(release_group_id);
+
+CREATE TABLE IF NOT EXISTS have_sync (
+    source   TEXT PRIMARY KEY,
+    last_ok  TEXT NOT NULL  -- última vez que se pudo leer la fuente entera
+);
 """
 
 # Re-sincroniza la discografia de un artista si la ultima sync tiene mas de
@@ -343,51 +350,100 @@ def _replace_gone_mbid(conn, artist_id, name, old_mbid):
     return new
 
 
-def _mark_have(conn, artist_id, norm_title, source):
-    row = conn.execute(
-        "SELECT id, have_sources FROM release_groups WHERE artist_id=? AND norm_title=?",
-        (artist_id, norm_title),
-    ).fetchone()
-    if not row:
-        return
-    rg_id, have_sources = row
-    sources = {s for s in (have_sources or "").split(",") if s}
-    sources.add(source)
-    conn.execute("UPDATE release_groups SET have=1, have_sources=? WHERE id=?", (",".join(sorted(sources)), rg_id))
+# qBittorrent se pausa a propósito (p. ej. mientras Mixxx está abierto): que no
+# responda solo es un ERROR si lleva más de estos días sin poder leerse.
+QB_OUTAGE_ERROR_DAYS = 3
+
+
+def _replace_have(conn, source, albums):
+    """albums: {(artist_id, norm_title), ...}. Sustituye de una vez las marcas
+    de esta fuente, sin tocar las de las demás."""
+    for rg_id, have_sources in conn.execute(
+        "SELECT id, have_sources FROM release_groups WHERE have_sources IS NOT NULL"
+    ).fetchall():
+        sources = set(have_sources.split(","))
+        if source in sources:
+            sources.discard(source)
+            _set_have(conn, rg_id, sources)
+    for artist_id, norm_title in albums:
+        row = conn.execute(
+            "SELECT id, have_sources FROM release_groups WHERE artist_id=? AND norm_title=?",
+            (artist_id, norm_title),
+        ).fetchone()
+        if row:
+            _set_have(conn, row[0], {s for s in (row[1] or "").split(",") if s} | {source})
+    conn.execute("INSERT OR REPLACE INTO have_sync(source, last_ok) VALUES(?, ?)",
+                 (source, datetime.now(timezone.utc).isoformat()))
+    conn.commit()
+
+
+def _set_have(conn, rg_id, sources):
+    conn.execute("UPDATE release_groups SET have=?, have_sources=? WHERE id=?",
+                 (1 if sources else 0, ",".join(sorted(sources)) or None, rg_id))
+
+
+def _airsonic_albums(conn):
+    albums = set()
+    for a in airsonic_client.list_artists(AIRSONIC_URL, AIRSONIC_USER, AIRSONIC_PASSWORD, AIRSONIC_API_VERSION):
+        artist_id = _artist_id_by_name(conn, a["name"])
+        if not artist_id:
+            continue
+        for album in airsonic_client.list_albums(AIRSONIC_URL, AIRSONIC_USER, AIRSONIC_PASSWORD, AIRSONIC_API_VERSION, a["id"]):
+            albums.add((artist_id, normalize(album["name"])))
+    return albums
+
+
+def _qbittorrent_albums(conn):
+    paths = qbittorrent_client.list_content_paths(QB_HOST, QB_PORT, QB_USER, QB_PASS, QB_CATEGORY, QB_REMOTE_PATH, QB_LOCAL_PATH)
+    albums = set()
+    for entry in flac_scan.scan_artist_albums(paths):
+        artist_id = _artist_id_by_name(conn, entry["artist"])
+        if artist_id:
+            albums.add((artist_id, normalize(entry["album"])))
+    return albums
+
+
+def _report_qbittorrent_down(conn):
+    """AVISO si qBittorrent lleva poco sin responder; ERROR (que sí avisa) si dura."""
+    now = datetime.now(timezone.utc)
+    # Sin ninguna lectura buena apuntada, se cuenta desde este primer fallo.
+    conn.execute("INSERT OR IGNORE INTO have_sync(source, last_ok) VALUES('qbittorrent', ?)", (now.isoformat(),))
+    conn.commit()
+    last_ok = conn.execute("SELECT last_ok FROM have_sync WHERE source='qbittorrent'").fetchone()[0]
+    if last_ok < (now - timedelta(days=QB_OUTAGE_ERROR_DAYS)).isoformat():
+        print(f"  [have/qbittorrent] ERROR: {QB_HOST}:{QB_PORT} no responde y no se ha podido leer "
+              f"desde {last_ok[:10]}", file=sys.stderr)
+    else:
+        print(f"  [have/qbittorrent] AVISO: {QB_HOST}:{QB_PORT} no responde (¿en pausa?); "
+              f"se conservan las marcas anteriores")
 
 
 def sync_have_status(conn):
-    conn.execute("UPDATE release_groups SET have=0, have_sources=NULL")
-
+    # Cada fuente se lee entera antes de tocar la base: si falla, se conservan
+    # las marcas que dejó la última lectura buena.
     if AIRSONIC_PASSWORD:
         try:
-            for a in airsonic_client.list_artists(AIRSONIC_URL, AIRSONIC_USER, AIRSONIC_PASSWORD, AIRSONIC_API_VERSION):
-                artist_id = _artist_id_by_name(conn, a["name"])
-                if not artist_id:
-                    continue
-                for album in airsonic_client.list_albums(AIRSONIC_URL, AIRSONIC_USER, AIRSONIC_PASSWORD, AIRSONIC_API_VERSION, a["id"]):
-                    _mark_have(conn, artist_id, normalize(album["name"]), "airsonic")
+            _replace_have(conn, "airsonic", _airsonic_albums(conn))
             print("  [have/airsonic] hecho")
         except Exception as exc:
+            conn.rollback()
             print(f"  [have/airsonic] ERROR: {exc}", file=sys.stderr)
     else:
+        _replace_have(conn, "airsonic", set())
         print("  [have/airsonic] sin credenciales, omitido")
 
     if QB_PASS:
         try:
-            paths = qbittorrent_client.list_content_paths(QB_HOST, QB_PORT, QB_USER, QB_PASS, QB_CATEGORY, QB_REMOTE_PATH, QB_LOCAL_PATH)
-            for entry in flac_scan.scan_artist_albums(paths):
-                artist_id = _artist_id_by_name(conn, entry["artist"])
-                if not artist_id:
-                    continue
-                _mark_have(conn, artist_id, normalize(entry["album"]), "qbittorrent")
+            _replace_have(conn, "qbittorrent", _qbittorrent_albums(conn))
             print("  [have/qbittorrent] hecho")
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            _report_qbittorrent_down(conn)
         except Exception as exc:
+            conn.rollback()
             print(f"  [have/qbittorrent] ERROR: {exc}", file=sys.stderr)
     else:
+        _replace_have(conn, "qbittorrent", set())
         print("  [have/qbittorrent] sin credenciales, omitido")
-
-    conn.commit()
 
 
 PHASES = {
