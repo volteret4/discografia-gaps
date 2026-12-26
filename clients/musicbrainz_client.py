@@ -40,23 +40,43 @@ def _headers(contact_email):
     return {"User-Agent": f"discografia-gaps/1.0 ({contact_email})"}
 
 
+# mb_proxy ya reintenta por su cuenta (hasta ~10 min por petición): si una
+# llamada ha gastado más que esto, no se vuelve a pedir en el momento.
+RETRY_BUDGET_SECONDS = 120
+
+
 def _get(url, params, headers, timeout, retries=4):
     """GET con reintentos: cuando la IP se pasa de ritmo, MusicBrainz responde
     503 (a veces 429) o directamente corta la conexión (SSLEOFError /
     ConnectionError) -- sin esto, un sync completo se saltaba cientos de
     artistas, sobre todo si otro servicio del mismo servidor consulta MB a la vez."""
+    start = time.monotonic()
     for attempt in range(retries):
         try:
             resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         except requests.exceptions.ConnectionError:
-            if attempt == retries - 1:
+            if attempt == retries - 1 or time.monotonic() - start > RETRY_BUDGET_SECONDS:
                 raise
             time.sleep(5 * (attempt + 1))
             continue
-        if resp.status_code not in (429, 503) or attempt == retries - 1:
+        if (resp.status_code not in (429, 502, 503, 504) or attempt == retries - 1
+                or time.monotonic() - start > RETRY_BUDGET_SECONDS):
             resp.raise_for_status()
             return resp
         time.sleep(5 * (attempt + 1))
+
+
+def transient_reason(exc):
+    """Motivo corto si el fallo es pasajero (MusicBrainz o mb_proxy caídos o
+    saturados: sin conexión, timeout, 429 o 5xx); None si es otra cosa."""
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "sin respuesta a tiempo"
+    if isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+        return "sin conexión"
+    resp = getattr(exc, "response", None)
+    if resp is not None and (resp.status_code == 429 or resp.status_code >= 500):
+        return f"HTTP {resp.status_code}"
+    return None
 
 
 class ArtistNotFound(Exception):
