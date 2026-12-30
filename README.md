@@ -8,10 +8,12 @@ un disco que falta, bajo demanda, comprueba si está disponible en **Orpheus**
 (tracker privado, descarga vía **qBittorrent** con confirmación explícita),
 **YouTube** o **Bandcamp**.
 
-## Setup
+**[Instalación](#instalación)** · **[Uso](#uso)** · [Documentación](https://volteret4.github.io/docs/proyectos/discografia-gaps/)
+
+## Configuración
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt   # solo si no usas Docker
 ```
 
 Variables de entorno (via `.env` local, o `.encrypted.env` + sops si se
@@ -59,6 +61,10 @@ Bandcamp se comprueban solo bajo demanda desde la web, no en `scan.py`).
 
 ## Uso
 
+En la web, pulsa **↻ Sincronizar** y elige un artista: verás qué discos tienes y cuáles te faltan. Al desplegar uno que falta, busca dónde está disponible.
+
+Sin Docker, desde la terminal:
+
 ```bash
 python scan.py                              # universo + discografia + have
 python scan.py --only universe
@@ -99,10 +105,10 @@ Este proyecto todavía no está enganchado como submodule de `../tumtumpa`
 hace falta crear el repo en GitHub y decidir el puerto host antes de ese
 paso. Ver `CLAUDE.md` para el resto de contexto de arquitectura.
 
-## Instalación con Docker Compose
+## Instalación
 
 ```bash
-cp .env.example .env
+git clone https://github.com/volteret4/discografia-gaps.git && cd discografia-gaps && cp .env.example .env
 ```
 
 Rellena `.env` (credenciales y carpetas de tu equipo) y arranca:
@@ -110,6 +116,8 @@ Rellena `.env` (credenciales y carpetas de tu equipo) y arranca:
 ```bash
 docker compose up -d --build
 ```
+
+Se abre en <http://localhost:5023>.
 
 Los datos que genera (bases, cachés) se quedan en esta misma carpeta, fuera de git.
 
